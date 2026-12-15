@@ -708,6 +708,16 @@ class GeminiProvider implements AIAgentProvider {
       .catch(() => {});
   }
 
+  dispose(): void {
+    this.sessions.clear();
+    this.cachedApiKey = undefined;
+    this.adapter = null;
+    this.currentMode = null;
+    this.hostServices = null;
+    this.logIngester = null;
+    this.logger = null;
+  }
+
   /**
    * Resolve the Gemini API key from, in order: the process env (operator
    * override always wins), the warmed cache, then the agent config bag the
@@ -1323,51 +1333,56 @@ function createPrereqsRoutes() {
 const PLUGIN_NAME = "gemini";
 const PLUGIN_VERSION = "1.0.0";
 
-const provider = new GeminiProvider();
-
-const lifecycle = createLifecycleHooks({
-  name: PLUGIN_NAME,
-  telemetryEventName: "ai.provider.ready",
-  onInit: (hostServices: HostServices) => {
-    provider.setHostServices(hostServices);
-    new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
-      "ai.provider.ready",
-      { provider: PLUGIN_NAME },
-    );
-  },
-  onShutdown: () => {
-    for (const [id] of (provider as GeminiProvider)["sessions"]) {
-      provider.destroySession(id).catch(() => {});
-    }
-  },
-});
-
 type GeminiVibePlugin = VibePlugin & {
   providers?: { ai?: AIAgentProvider };
 };
 
-export const createPlugin = (_ctx: ProfileContext): GeminiVibePlugin => ({
-  capabilities: {
-    secrets: "read",
-    subprocess: true,
-    gateway: false,
-    telemetry: true,
-  },
-  name: PLUGIN_NAME,
-  version: PLUGIN_VERSION,
-  description:
-    "Google Gemini AI agent provider for VibeControls (SDK + CLI dual-mode)",
-  tags: ["provider", "integration"],
-  apiPrefix: API_PREFIX,
-  prerequisites: [
-    {
-      name: CLI_COMMAND,
-      kind: "npm",
-      requiresSudo: false,
+export const createPlugin = (_ctx: ProfileContext): GeminiVibePlugin => {
+  const provider = new GeminiProvider();
+
+  const lifecycle = createLifecycleHooks({
+    name: PLUGIN_NAME,
+    telemetryEventName: "ai.provider.ready",
+    onInit: (hostServices: HostServices) => {
+      provider.setHostServices(hostServices);
+      new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
+        "ai.provider.ready",
+        { provider: PLUGIN_NAME },
+      );
     },
-  ],
-  providers: { ai: provider },
-  createRoutes: () => createPrereqsRoutes(),
-  onServerStart: lifecycle.onServerStart,
-  onServerStop: lifecycle.onServerStop,
-});
+    onShutdown: async () => {
+      await Promise.all(
+        Array.from(provider["sessions"].keys()).map((id) =>
+          provider.destroySession(id).catch(() => {}),
+        ),
+      );
+      provider.dispose();
+    },
+  });
+
+  return {
+    capabilities: {
+      secrets: "read",
+      subprocess: true,
+      gateway: false,
+      telemetry: true,
+    },
+    name: PLUGIN_NAME,
+    version: PLUGIN_VERSION,
+    description:
+      "Google Gemini AI agent provider for VibeControls (SDK + CLI dual-mode)",
+    tags: ["provider", "integration"],
+    apiPrefix: API_PREFIX,
+    prerequisites: [
+      {
+        name: CLI_COMMAND,
+        kind: "npm",
+        requiresSudo: false,
+      },
+    ],
+    providers: { ai: provider },
+    createRoutes: () => createPrereqsRoutes(),
+    onServerStart: lifecycle.onServerStart,
+    onServerStop: lifecycle.onServerStop,
+  };
+};
