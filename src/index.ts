@@ -46,6 +46,7 @@ interface AIProviderCapabilities {
   voiceMode: boolean;
   cancelSupport: boolean;
   modelListing: boolean;
+  supportedPermissionModes?: PermissionMode[];
 }
 
 interface AIFileAttachment {
@@ -61,6 +62,12 @@ type AILogType =
   "input" | "output" | "thinking" | "event" | "error" | "metadata";
 
 export type PermissionMode = "plan" | "acceptEdits" | "fullAuto";
+
+export const CLI_SUPPORTED_PERMISSION_MODES: readonly PermissionMode[] = [
+  "plan",
+  "acceptEdits",
+  "fullAuto",
+];
 
 interface AISessionConfig {
   name: string;
@@ -172,6 +179,7 @@ interface AIAgentProvider {
   attachFiles?(sessionId: string, files: AIFileAttachment[]): Promise<void>;
   getMode?(): ProviderMode;
   setMode?(mode: ProviderMode): void;
+  getSupportedPermissionModes?(mode?: ProviderMode): PermissionMode[];
   getCliLaunchSpec(): {
     binary: string;
     baseArgs?: string[];
@@ -647,20 +655,38 @@ class GeminiCliAdapter implements ProviderAdapter {
 }
 
 /**
- * Map the provider-agnostic permission mode to Gemini CLI flags.
- * Gemini CLI exposes `--yolo` (auto-approve everything) and, on newer
- * versions, `--approval-mode`. Unknown/undefined → safe default
- * (acceptEdits). plan/acceptEdits emit nothing when the version lacks an
- * approval flag (the CLI then prompts/defaults). CLI-version-dependent.
+ * Validate a permissionMode value for Gemini CLI (BOFF-25846).
+ */
+export function assertValidPermissionMode(
+  mode: PermissionMode | undefined,
+): void {
+  if (mode === undefined) return;
+  if (!(CLI_SUPPORTED_PERMISSION_MODES as readonly string[]).includes(mode)) {
+    throw new Error(
+      `Gemini does not support permissionMode '${String(mode)}'. Supported CLI modes: ${CLI_SUPPORTED_PERMISSION_MODES.join(", ")}.`,
+    );
+  }
+}
+
+/**
+ * Map the provider-agnostic permission mode to Gemini CLI `--approval-mode`
+ * flags (`gemini --help`: plan | auto_edit | yolo | default).
+ *
+ * - `plan` → `--approval-mode plan` (read-only mode; never silently downgraded)
+ * - `acceptEdits` / `undefined` → `--approval-mode auto_edit`
+ * - `fullAuto` → `--approval-mode yolo`
+ * - Unknown non-undefined values throw instead of silently degrading.
  */
 export function permissionFlags(mode: PermissionMode | undefined): string[] {
+  assertValidPermissionMode(mode);
   switch (mode) {
-    case "fullAuto":
-      return ["--yolo"];
     case "plan":
+      return ["--approval-mode", "plan"];
+    case "fullAuto":
+      return ["--approval-mode", "yolo"];
     case "acceptEdits":
-    default:
-      return [];
+    case undefined:
+      return ["--approval-mode", "auto_edit"];
   }
 }
 
@@ -760,6 +786,11 @@ class GeminiProvider implements AIAgentProvider {
     return [...SUPPORTED_MODES];
   }
 
+  getSupportedPermissionModes(mode?: ProviderMode): PermissionMode[] {
+    const targetMode = mode ?? this.getMode();
+    return targetMode === "cli" ? [...CLI_SUPPORTED_PERMISSION_MODES] : [];
+  }
+
   getDisplayName(): string {
     return DISPLAY_NAME;
   }
@@ -794,6 +825,7 @@ class GeminiProvider implements AIAgentProvider {
       voiceMode: false,
       cancelSupport: true,
       modelListing: true,
+      supportedPermissionModes: this.getSupportedPermissionModes(),
     };
   }
 
@@ -830,6 +862,7 @@ class GeminiProvider implements AIAgentProvider {
   }
 
   async createSession(config: AISessionConfig): Promise<AISession> {
+    assertValidPermissionMode(config.permissionMode);
     const id =
       (config.providerConfig?.["sessionId"] as string) || crypto.randomUUID();
     const now = new Date().toISOString();
@@ -1033,6 +1066,7 @@ class GeminiProvider implements AIAgentProvider {
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error(`Session ${sessionId} not found`);
+    assertValidPermissionMode(config.permissionMode);
     Object.assign(session.config, config);
     session.updatedAt = new Date().toISOString();
   }
