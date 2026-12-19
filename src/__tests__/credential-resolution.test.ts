@@ -121,9 +121,15 @@ describe("gemini credential resolution", () => {
   });
 
   it("exports permissionFlags with the expected gemini mapping", () => {
-    expect(permissionFlags("fullAuto")).toEqual(["--yolo"]);
-    expect(permissionFlags("plan")).toEqual([]);
-    expect(permissionFlags("acceptEdits")).toEqual([]);
-    expect(permissionFlags(undefined)).toEqual([]);
+    expect(permissionFlags("fullAuto")).toEqual(["--approval-mode", "yolo"]);
+    expect(permissionFlags("plan")).toEqual(["--approval-mode", "plan"]);
+    expect(permissionFlags("acceptEdits")).toEqual([
+      "--approval-mode",
+      "auto_edit",
+    ]);
+    expect(permissionFlags(undefined)).toEqual([
+      "--approval-mode",
+      "auto_edit",
+    ]);
   });
 });
